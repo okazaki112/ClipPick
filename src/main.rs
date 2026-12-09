@@ -134,6 +134,8 @@ impl App for ClipPick {
     }
 
     fn close_requested(&mut self, window: Window) -> bool {
+        // 真关闭窗口（false 会被 cpui 视为"拒绝关闭"，导致 X 按钮失效）。
+        // 关闭后 App 仍后台常驻（update 不 quit），可由热键/托盘重新呼出。
         if window == panel_win() {
             self.panel_open = false;
             self.mode = Mode::Idle;
@@ -142,7 +144,7 @@ impl App for ClipPick {
             self.settings_open = false;
             self.mode = Mode::Idle;
         }
-        false // 隐藏而非销毁进程
+        true
     }
 }
 
@@ -167,6 +169,11 @@ impl ClipPick {
         if self.panel_open {
             self.close_panel(app);
             return;
+        }
+        // 单窗口纪律：呼出面板前先关设置，避免两个窗口都按 self.mode 渲染同一内容。
+        if self.settings_open {
+            app.close_window(settings_win());
+            self.settings_open = false;
         }
         self.mode = Mode::Panel;
         self.panel_query.clear();
@@ -231,6 +238,11 @@ impl ClipPick {
 
     fn open_settings(&mut self, app: &mut AppControl<'_>) {
         if self.settings_open { return; }
+        // 单窗口纪律：打开设置前先关面板，避免两个窗口都按 self.mode 渲染同一内容。
+        if self.panel_open {
+            app.close_window(panel_win());
+            self.panel_open = false;
+        }
         let (light, dark) = theme::themes();
         let opts = Options::new("拾零 · 设置")
             .size(760, 560).min_size(560, 460)

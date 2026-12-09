@@ -105,7 +105,7 @@ impl App for ClipPick {
                 }
             }
             // 系统托盘：右键菜单 + 左键呼出。失败原因写日志（不再静默）。
-            if let Err(e) = tray::setup() {
+            if let Err(e) = tray::setup(app.waker()) {
                 let _ = std::fs::write("clip-pick-error.log",
                     format!("tray setup failed: {e}\n"));
             }

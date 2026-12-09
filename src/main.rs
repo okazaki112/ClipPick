@@ -245,7 +245,7 @@ impl ClipPick {
         }
         let (light, dark) = theme::themes();
         let opts = Options::new("拾零 · 设置")
-            .size(760, 560).min_size(560, 460)
+            .size(860, 500).min_size(700, 420)
             .locale(Locale::zh_cn()).appearance(self.appearance)
             .themes(light, dark);
         app.open_window(settings_win(), opts);

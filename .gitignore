@@ -1,0 +1,9 @@
+/target/
+artifacts/
+.nsis-toolchain/
+installer/
+*.log
+.DS_Store
+task-plan/
+preview-light.png
+preview-dark.png

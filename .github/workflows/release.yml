@@ -1,0 +1,293 @@
+name: Build and Release
+
+# 触发：push main 打包验证 + 滚动 Nightly；push tag v* 正式发版；workflow_dispatch 手动试跑。
+# 触发器只在默认分支 main 上的本文件生效。
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
+
+# 创建 Release、重指向 tag、上传资产均需写权限。
+permissions:
+  contents: write
+
+jobs:
+  # 阶段一：在 Windows x64 上编译、测试、统一命名产物并上传为 artifact。
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      # 版本一致性：tag v0.0.1 必须与 Cargo.toml 的 0.0.1 一致，不一致直接失败。
+      - name: Verify tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          PKG_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ "${GITHUB_REF_NAME#v}" != "$PKG_VER" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME#v} != Cargo.toml version $PKG_VER"
+            exit 1
+          fi
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release
+        run: cargo build --release
+
+      # 视觉验收截图：走与窗口同一渲染路径，深浅两主题，供本地拉取核对。
+      - name: Render snapshots (dark + light)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          cargo run --release -- --snapshot dist/preview-dark.png --dark
+          cargo run --release -- --snapshot dist/preview-light.png
+          Get-ChildItem dist/*.png | Select-Object Name,Length
+
+      # 打包：便携版 zip + NSIS 中文安装包（0.2.2 产物扩展）。
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (Get-Command makensis -ErrorAction SilentlyContinue) { Write-Output "NSIS already installed"; exit 0 }
+          choco install nsis -y --no-progress
+          $env:Path = "C:\Program Files (x86)\NSIS;C:\Program Files\NSIS;$env:Path"
+          [Environment]::SetEnvironmentVariable("Path", $env:Path, "Process")
+          makensis /VERSION
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
+          Copy-Item target/release/clip-pick.exe dist/portable/clip-pick-windows-x64.exe
+          Copy-Item README.md dist/portable/
+          Copy-Item README.zh-CN.md dist/portable/
+          Copy-Item LICENSE dist/portable/
+          Compress-Archive -Path dist/portable/* -DestinationPath dist/clip-pick-portable-windows-x64.zip -Force
+          Get-Item dist/clip-pick-portable-windows-x64.zip | Select-Object Name,Length
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:Path = "C:\Program Files (x86)\NSIS;C:\Program Files\NSIS;$env:Path"
+          # NSIS 脚本内联生成（installer 目录不入库，避免产物与脚本污染仓库）
+          $nsi = @'
+          ; 请以 UTF-8 with BOM 格式保存本文件
+          Unicode true
+          !include "MUI2.nsh"
+          !include "FileFunc.nsh"
+          !ifndef APP_VERSION
+            !define APP_VERSION "0.0.1"
+          !endif
+          !ifndef PACKAGE_EXE
+            !define PACKAGE_EXE "..\target\release\clip-pick.exe"
+          !endif
+          !define MUI_ABORTWARNING
+          !insertmacro MUI_PAGE_WELCOME
+          !insertmacro MUI_PAGE_DIRECTORY
+          !insertmacro MUI_PAGE_INSTFILES
+          !define MUI_FINISHPAGE_RUN "$INSTDIR\clip-pick.exe"
+          !insertmacro MUI_PAGE_FINISH
+          !insertmacro MUI_UNPAGE_CONFIRM
+          !insertmacro MUI_UNPAGE_INSTFILES
+          !insertmacro MUI_LANGUAGE "SimpChinese"
+          LangString APP_NAME ${LANG_SIMPCHINESE} "拾零 ClipPick"
+          LangString STR_SEC_MAIN ${LANG_SIMPCHINESE} "剪贴板工具（必需）"
+          LangString STR_RUN ${LANG_SIMPCHINESE} "安装完成后是否立即运行拾零 ClipPick？"
+          LangString STR_DONE ${LANG_SIMPCHINESE} "安装完成"
+          Name $(APP_NAME)
+          OutFile "clip-pick-setup.exe"
+          InstallDir "$LOCALAPPDATA\Programs\ClipPick"
+          InstallDirRegKey HKCU "Software\ClipPick" "InstallDir"
+          RequestExecutionLevel user
+          ShowInstDetails show
+          ShowUnInstDetails show
+          VIProductVersion "${APP_VERSION}.0"
+          VIAddVersionKey "ProductName" "ClipPick"
+          VIAddVersionKey "FileDescription" "拾零 ClipPick 安装程序"
+          VIAddVersionKey "FileVersion" "${APP_VERSION}.0"
+          VIAddVersionKey "LegalCopyright" "okazaki · MIT License"
+          Section $(STR_SEC_MAIN) SEC_MAIN
+            SetOutPath "$INSTDIR"
+            File "${PACKAGE_EXE}"
+            File "README.md"
+            File "LICENSE"
+            CreateShortcut "$DESKTOP\拾零 ClipPick.lnk" "$INSTDIR\clip-pick.exe"
+            CreateDirectory "$SMPROGRAMS\ClipPick"
+            CreateShortcut "$SMPROGRAMS\ClipPick\拾零 ClipPick.lnk" "$INSTDIR\clip-pick.exe"
+            CreateShortcut "$SMPROGRAMS\ClipPick\卸载.lnk" "$INSTDIR\uninst.exe"
+            WriteRegStr HKCU "Software\ClipPick" "InstallDir" "$INSTDIR"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClipPick" "DisplayName" "ClipPick ${APP_VERSION}"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClipPick" "UninstallString" '"$INSTDIR\uninst.exe"'
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClipPick" "DisplayVersion" "${APP_VERSION}"
+            WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClipPick" "Publisher" "okazaki"
+            WriteUninstaller "$INSTDIR\uninst.exe"
+            DetailPrint $(STR_DONE)
+          SectionEnd
+          Function .onInstSuccess
+            IfSilent 0 ask_run
+            Return
+          ask_run:
+            MessageBox MB_YESNO|MB_ICONQUESTION $(STR_RUN) IDNO no_run
+            Exec '"$INSTDIR\clip-pick.exe"'
+          no_run:
+          FunctionEnd
+          Section "Uninstall"
+            Delete "$INSTDIR\clip-pick.exe"
+            Delete "$INSTDIR\README.md"
+            Delete "$INSTDIR\LICENSE"
+            Delete "$INSTDIR\uninst.exe"
+            Delete "$DESKTOP\拾零 ClipPick.lnk"
+            Delete "$SMPROGRAMS\ClipPick\拾零 ClipPick.lnk"
+            Delete "$SMPROGRAMS\ClipPick\卸载.lnk"
+            RMDir "$SMPROGRAMS\ClipPick"
+            RMDir "$INSTDIR"
+            DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClipPick"
+            DeleteRegKey HKCU "Software\ClipPick"
+          SectionEnd
+          '@
+          # 写为 UTF-8 with BOM（NSIS Unicode 要求）；去掉 YAML 字面块带来的 10 空格前缀
+          $nsi = ($nsi -split "`n" | ForEach-Object { if ($_ -match '^ {10}') { $_.Substring(10) } else { $_ } }) -join "`n"
+          $utf8bom = New-Object System.Text.UTF8Encoding($true)
+          [System.IO.File]::WriteAllText("$pwd\clip-pick.nsi", $nsi, $utf8bom)
+          & makensis /V2 "/DPACKAGE_EXE=target\release\clip-pick.exe" "/DAPP_VERSION=0.0.1" clip-pick.nsi
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { throw "makensis failed with exit code $code" }
+          Move-Item clip-pick-setup.exe dist/clip-pick-setup-windows-x64.exe -Force
+          Get-Item dist/clip-pick-setup-windows-x64.exe | Select-Object Name,Length
+
+      # 收集产物并统一命名，带平台后缀，避免矩阵撞名。
+      - name: Collect artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/clip-pick.exe dist/clip-pick-windows-x64.exe
+          Get-ChildItem dist/ | Select-Object Name,Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clip-pick-windows-x64
+          path: |
+            dist/clip-pick-windows-x64.exe
+            dist/clip-pick-portable-windows-x64.zip
+            dist/clip-pick-setup-windows-x64.exe
+            dist/preview-dark.png
+            dist/preview-light.png
+          retention-days: 3
+
+  # 阶段二：push main 滚动更新 Nightly prerelease（固定资产名 + clobber），不占用 Latest。
+  nightly:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: clip-pick-windows-x64
+          path: dist
+
+      - name: Rename to fixed nightly asset name
+        shell: bash
+        run: |
+          mv dist/clip-pick-windows-x64.exe dist/clip-pick-nightly-windows-x64.exe
+          mv dist/clip-pick-portable-windows-x64.zip dist/clip-pick-nightly-portable-windows-x64.zip
+          mv dist/clip-pick-setup-windows-x64.exe dist/clip-pick-nightly-setup-windows-x64.exe
+
+      # 将 nightly tag 重指向当前提交，保证源码快照与构建一致。
+      - name: Point nightly tag to current commit
+        shell: bash
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$GITHUB_SHA" --silent
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/nightly -f sha="$GITHUB_SHA" --silent
+          fi
+        env:
+          GH_TOKEN: "${{ github.token }}"
+
+      - name: Create or update Nightly prerelease
+        shell: bash
+        run: |
+          printf 'Rolling build from main@%s, built at %s.\n\nStable build: https://github.com/%s/releases/latest\n' \
+            "${GITHUB_SHA::7}" "$(date -u '+%Y-%m-%d %H:%M UTC')" "$GITHUB_REPOSITORY" > notes.md
+          NIGHTLY_ASSETS="dist/clip-pick-nightly-windows-x64.exe dist/clip-pick-nightly-portable-windows-x64.zip dist/clip-pick-nightly-setup-windows-x64.exe"
+          if gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload nightly $NIGHTLY_ASSETS --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit nightly --title "Nightly Build (latest main)" --notes-file notes.md --prerelease --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create nightly $NIGHTLY_ASSETS --title "Nightly Build (latest main)" --notes-file notes.md --prerelease --repo "$GITHUB_REPOSITORY"
+          fi
+        env:
+          GH_TOKEN: "${{ github.token }}"
+
+  # 阶段三：仅 tag v* 创建/更新正式 Release（T6 同 tag 替换，幂等）。
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: clip-pick-windows-x64
+          path: dist
+
+      - name: Prepare release notes from CHANGELOG
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          if [ -f CHANGELOG.md ]; then
+            cp CHANGELOG.md notes.md
+          else
+            printf 'ClipPick %s\n' "$GITHUB_REF_NAME" > notes.md
+          fi
+
+      # 幂等发布：无论 tag/Release 处于何种旧状态，先清理再创建，消除 create/replace 双分支边界 bug。
+      - name: Publish release (idempotent)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          REPO="$GITHUB_REPOSITORY"
+          # 1) 删除可能存在的旧 Release 对象（不动 tag）
+          gh release delete "$TAG" --repo "$REPO" --yes >/dev/null 2>&1 || true
+          # 2) 确保 tag 指向当前 commit（删旧 ref 再重建）
+          gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG" >/dev/null 2>&1 || true
+          gh api -X POST "repos/$REPO/git/refs" \
+            -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" >/dev/null
+          # 3) 重新创建 Release 并上传三类产物
+          gh release create "$TAG" \
+            dist/clip-pick-windows-x64.exe \
+            dist/clip-pick-portable-windows-x64.zip \
+            dist/clip-pick-setup-windows-x64.exe \
+            --title "ClipPick $TAG" --notes-file notes.md --repo "$REPO"
+        env:
+          GH_TOKEN: "${{ github.token }}"
+
+      # 回读四件套：tag 指向、Release 状态、latest tag、资产名与字节数。
+      - name: Verify release evidence
+        shell: bash
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,assets \
+            --jq '{tag:.tagName,draft:.isDraft,prerelease:.isPrerelease,assets:[.assets[]|{name,size}]}'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name'
+        env:
+          GH_TOKEN: "${{ github.token }}"

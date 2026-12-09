@@ -5,8 +5,6 @@
 //! 保证"单文件 exe"也能显示托盘图标。
 
 use std::cell::RefCell;
-use std::io::Write;
-
 use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -23,20 +21,25 @@ pub enum TrayAction {
 thread_local! {
     static TRAY: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
 }
-const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+// 64×64 RGBA 托盘图标，编译期嵌入，从内存加载（避开 from_path 在 Windows 对 PNG 的兼容问题）。
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../assets/tray-icon.png");
 
 /// 创建托盘图标与右键菜单。返回是否初始化成功。
 pub fn setup() -> Result<(), String> {
     // 已创建则跳过（thread_local 访问）。
     if TRAY.with(|t| t.borrow().is_some()) { return Ok(()); }
 
-    // 嵌入图标 → 临时文件（tray-icon 的 from_path 从文件读取）。
-    let tmp = std::env::temp_dir().join("clip-pick-tray-icon.png");
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("icon write: {e}"))?;
-        f.write_all(ICON_PNG).map_err(|e| format!("icon write all: {e}"))?;
+    // 解码嵌入的 RGBA PNG → Icon::from_rgba（不依赖文件路径，兼容最稳）。
+    let decoder = png::Decoder::new(TRAY_ICON_PNG);
+    let mut reader = decoder.read_info().map_err(|e| format!("png info: {e}"))?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|e| format!("png frame: {e}"))?;
+    if info.color_type != png::ColorType::Rgba {
+        return Err(format!("icon not RGBA: {:?}", info.color_type));
     }
-    let icon = Icon::from_path(&tmp, None).map_err(|e| format!("icon load: {e}"))?;
+    let rgba = buf[..info.buffer_size()].to_vec();
+    let icon = Icon::from_rgba(rgba, info.width, info.height)
+        .map_err(|e| format!("icon from_rgba: {e}"))?;
 
     // 右键菜单：显示/隐藏、设置、分隔、退出。
     let menu = Menu::new();

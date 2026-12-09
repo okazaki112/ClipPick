@@ -63,6 +63,34 @@ pub fn render(app: &mut ClipPick, ui: &mut Ui<'_>) {
             });
         });
 
+        // 面板尺寸与紧凑模式
+        ui.card().w_fill().children(|ui| {
+            ui.column().w_fill().gap(space::MD).children(|ui| {
+                ui.text("快速面板").font_semibold();
+                ui.text(format_args!("当前 {} × {} · {}模式", app.panel_width, app.panel_height,
+                    if app.panel_dense { "紧凑" } else { "标准" })).muted().text_sm();
+
+                ui.text("宽度").text_sm();
+                ui.row().gap(space::SM).children(|ui| {
+                    for w in [480i32, 560, 680] {
+                        let label = if app.panel_width == w { format!("✓{w}") } else { w.to_string() };
+                        if ui.button(label).small().clicked() { app.panel_width = w; }
+                    }
+                });
+                ui.text("高度").text_sm();
+                ui.row().gap(space::SM).children(|ui| {
+                    for h in [320i32, 420, 560] {
+                        let label = if app.panel_height == h { format!("✓{h}") } else { h.to_string() };
+                        if ui.button(label).small().clicked() { app.panel_height = h; }
+                    }
+                });
+                ui.text("紧凑模式（单屏显示更多条目，下次呼出生效）").text_sm();
+                if ui.button(if app.panel_dense { "已开启 · 点击关闭" } else { "已关闭 · 点击开启" }).small().clicked() {
+                    app.panel_dense = !app.panel_dense;
+                }
+            });
+        });
+
         ui.card().w_fill().children(|ui| {
             ui.column().w_fill().gap(space::SM).children(|ui| {
                 ui.text("快捷键").font_semibold();

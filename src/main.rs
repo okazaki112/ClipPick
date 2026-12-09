@@ -62,6 +62,10 @@ pub struct ClipPick {
     notice: String,
     /// 延迟粘贴：ui() 内写剪贴板后由后台线程模拟 Ctrl+V。
     pending_paste: Option<String>,
+    // 面板尺寸（用户可调）
+    panel_width: i32,
+    panel_height: i32,
+    panel_dense: bool,
 }
 
 impl App for ClipPick {
@@ -92,15 +96,18 @@ impl App for ClipPick {
                     // 启动反馈：首次运行直接呼出面板，避免"双击没反应"的错觉。
                     self.toggle_panel(app);
                 }
-                Err(_) => {
-                    // 主热键已被占用 = 已有实例在运行，本实例退出（单实例保护）。
+                Err(e) => {
+                    // 主热键注册失败（已有实例或其他程序占用）：本实例退出，原因写日志。
+                    let _ = std::fs::write("clip-pick-error.log",
+                        format!("hotkey register failed (another instance running?): {e}\n"));
                     app.quit();
                     return;
                 }
             }
-            // 系统托盘：右键菜单 + 左键呼出。
-            if let Err(_) = tray::setup() {
-                // 托盘创建失败不影响核心功能（全局热键仍可用）。
+            // 系统托盘：右键菜单 + 左键呼出。失败原因写日志（不再静默）。
+            if let Err(e) = tray::setup() {
+                let _ = std::fs::write("clip-pick-error.log",
+                    format!("tray setup failed: {e}\n"));
             }
         }
         // 托盘菜单事件（每帧 drain，避免堆积）。
@@ -166,8 +173,9 @@ impl ClipPick {
         self.panel_index = 0;
         // 浮层：无边框、置顶、跳过任务栏。面板需接收键盘/鼠标交互，
         // 但粘贴时序保证"先关面板释放焦点→再 SendInput"，Ctrl+V 落到原应用。
+        let (pw, ph) = (self.panel_width, self.panel_height);
         let opts = Options::new("拾零 · 快速粘贴")
-            .size(560, 420).resizable(false)
+            .size(pw, ph).resizable(false)
             .decorations(false)
             .always_on_top(true).skip_taskbar(true)
             .locale(Locale::zh_cn())
@@ -250,6 +258,7 @@ impl Default for ClipPick {
             hotkey_rx: None, _hotkeys: None, initialized: false,
             settings_open: false, panel_open: false,
             last_seen: None, notice: String::new(), pending_paste: None,
+            panel_width: 560, panel_height: 420, panel_dense: false,
         }
     }
 }

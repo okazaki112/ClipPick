@@ -66,6 +66,7 @@ pub struct ClipPick {
     panel_width: i32,
     panel_height: i32,
     panel_dense: bool,
+    panel_opacity: f32,
 }
 
 impl App for ClipPick {
@@ -270,7 +271,7 @@ impl Default for ClipPick {
             hotkey_rx: None, _hotkeys: None, initialized: false,
             settings_open: false, panel_open: false,
             last_seen: None, notice: String::new(), pending_paste: None,
-            panel_width: 560, panel_height: 420, panel_dense: false,
+            panel_width: 560, panel_height: 420, panel_dense: false, panel_opacity: 1.0,
         }
     }
 }

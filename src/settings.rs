@@ -93,6 +93,13 @@ pub fn render(app: &mut ClipPick, ui: &mut Ui<'_>) {
                     if ui.button(if app.panel_dense { "紧凑模式：开" } else { "紧凑模式：关" }).small().clicked() {
                         app.panel_dense = !app.panel_dense;
                     }
+                    ui.text(format_args!("透明度 {}%", (app.panel_opacity * 100.0) as i32)).text_sm();
+                    ui.row().gap(4.0).children(|ui| {
+                        for (label, op) in [("100%", 1.0_f32), ("85%", 0.85), ("70%", 0.70), ("55%", 0.55)] {
+                            let mark = if (app.panel_opacity - op).abs() < 0.01 { "✓" } else { "" };
+                            if ui.button(format!("{mark}{label}")).small().clicked() { app.panel_opacity = op; }
+                        }
+                    });
                 });
             });
         });

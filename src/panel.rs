@@ -43,7 +43,7 @@ pub fn render(app: &mut ClipPick, ui: &mut Ui<'_>) {
     if n > 0 && app.panel_index >= n { app.panel_index = n - 1; }
     // 紧凑度：dense 模式减少 padding/gap，单屏可见更多条目。
     let (pad, gap) = if app.panel_dense { (space::SM, 4.0) } else { (space::MD, space::SM) };
-    ui.column().w_fill().h_fill().p(pad).gap(gap).children(|ui| {
+    ui.column().w_fill().h_fill().p(pad).gap(gap).opacity(app.panel_opacity).children(|ui| {
         // 顶部：品牌 + 提示（drag_window 让无边框窗口可拖动）。
         ui.row().w_fill().items_center().gap(4.0).drag_window().children(|ui| {
             ui.icon(IconName::Zap).size(14.0);
